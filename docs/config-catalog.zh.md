@@ -6468,6 +6468,27 @@ export interface Config {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-web-search-deepseek -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-web-search-exa-mcp -->
+<a id="deepseek-aidsh-web-search-exa-mcp"></a>
+
+## `@deepseek-ai/dsh-web-search-exa-mcp`
+
+- `inject`: `web`
+- `source`: [`packages/web/web-search-exa-mcp/src/index.ts:32`](../packages/web/web-search-exa-mcp/src/index.ts)
+
+```ts config-catalog
+/** Plugin config (all optional — `apply` fills the environment and constant defaults). */
+export interface Config {
+  /** Exa API key, sent as the endpoint's `exaApiKey` parameter. Falls back to `$EXA_API_KEY`; absent = anonymous access. */
+  apiKey?: string
+  /** Endpoint URL. Defaults to the hosted Exa MCP endpoint. */
+  endpoint?: string
+  /** Default result count when a request carries no `maxResults`. Omitted = the endpoint's own default. */
+  numResults?: number
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-web-search-exa-mcp -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-webhook-github -->
 <a id="deepseek-aidsh-webhook-github"></a>
 

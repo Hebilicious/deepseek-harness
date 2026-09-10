@@ -307,6 +307,7 @@ const SENTENCE_MODEL_EXPERIENCE: Readonly<Record<string, SentenceContract>> = {
   'packages/util/native-command': { kind: 'none', reason: 'The host-side subprocess runner registers nothing model-facing.' },
   'packages/web/web': { kind: 'indirect', reason: 'The provider registry delegates model rendering to dsh-tool-web.' },
   'packages/web/web-fetch-http': { kind: 'indirect', reason: 'The provider backend delegates model rendering to dsh-tool-web.' },
+  'packages/web/web-search-exa-mcp': { kind: 'indirect', reason: 'The provider backend delegates model rendering to dsh-tool-web.' },
   'packages/workflow/workflow': { kind: 'indirect', reason: 'The service delegates parent and child model rendering to its consumer and engine.' },
   'packages/experimental/client-ui-im-connector': { kind: 'indirect', reason: 'The page edits a bot\'s dispatcher composition; the IM host owns the dispatcher session and its model requests.' },
   'packages/experimental/im-connector': { kind: 'indirect', reason: 'A bot\'s access composes the dispatcher session of the IM host, which owns the model-visible content.' },
