@@ -24,8 +24,8 @@
   en: 24b0cc6db9c9f080
   zh: 5adb5b585a45df95
 /deepseek-ai-dsh-compaction-basic/use-this-package/tuning-when-condensation-starts:
-  en: 0a4bf89e1c55fed7
-  zh: 34463d8492922e92
+  en: 4d0c255011b91534
+  zh: a1fe922aeb8798fa
 /deepseek-ai-dsh-compaction-basic/use-this-package/what-happens-when-condensation-runs:
   en: c872a8ef069596f0
   zh: b3a48e309ae830d4
@@ -60,8 +60,8 @@
   en: 03784273b57e140b
   zh: 8b699b5366452d9e
 /deepseek-ai-dsh-compaction-basic/further-exploration:
-  en: 84b5b81eb9b5965d
-  zh: 7000af0fa502fcc1
+  en: 0ad04aaae61e3263
+  zh: 8bb0979ff807a115
 /deepseek-ai-dsh-compaction-basic/model-experience:
   en: 215e7ba838619b7b
   zh: a311da3843709f90
@@ -74,6 +74,9 @@
 /deepseek-ai-dsh-compaction-basic/model-experience/conversation-history/what-the-model-sees/conversation-checkpoint-preamble:
   en: 129d1eaba2519330
   zh: 3ec517bdc6cb5ae3
+/deepseek-ai-dsh-compaction-basic/model-experience/conversation-history/what-the-model-sees/checkpoint-notice-checkpointnotice:
+  en: 3f2fe5279794491d
+  zh: 1bee4984554c0b59
 /deepseek-ai-dsh-compaction-basic/model-experience/conversation-history/token-effect:
   en: aa6987f4447e8499
   zh: 7426d21e123bf74f
