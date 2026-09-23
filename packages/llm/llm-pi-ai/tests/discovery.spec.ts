@@ -28,19 +28,28 @@ interface ListingServer {
 
 /**
  * A stand-in provider that answers one scripted `GET /models`. `chunks` writes
- * without a declared length, which is how a real streamed reply arrives.
+ * without a declared length, which is how a real streamed reply arrives;
+ * `invalidEncoding` answers with headers a client accepts and a body that fails
+ * while it is read, which is how a transport fault arrives after the request
+ * succeeded.
  */
 async function listingServer(behavior: {
   status?: number
   body?: string
   chunks?: string[]
   holdOpenMs?: number
+  invalidEncoding?: boolean
 }): Promise<ListingServer> {
   const paths: string[] = []
   const headers: IncomingMessage['headers'][] = []
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
     paths.push(request.url ?? '')
     headers.push(request.headers)
+    if (behavior.invalidEncoding === true) {
+      response.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' })
+      response.end('not a gzip stream')
+      return
+    }
     if (behavior.chunks !== undefined) {
       // No declared length: the ceiling has to hold on what is read.
       response.writeHead(behavior.status ?? 200, { 'content-type': 'application/json' })
@@ -355,6 +364,35 @@ describe('draft-provider model discovery', () => {
     await expect(ctx.llm.discoverModels('llm-pi-ai', { provider: 'deepseek' })).resolves.not.toHaveLength(0)
   })
 
+  it('keeps only the models whose supported_endpoints name the protocol\'s path', async () => {
+    // A gateway listing per-model endpoints (CommandCode's shape) refuses a model on any other path.
+    const server = await listingServer({
+      body: JSON.stringify({
+        data: [
+          { id: 'claude-x', supported_endpoints: ['/messages'] },
+          { id: 'gpt-x', supported_endpoints: ['/chat/completions', '/responses'] },
+          { id: 'glm-x', supported_endpoints: ['/v1/chat/completions'] },
+          { id: 'unlisted-x' },
+        ],
+      }),
+    })
+    const ctx = await harness()
+
+    const completions = await ctx.llm.discoverModels('llm-pi-ai', {
+      baseURL: `${server.url}/v1`,
+      api: 'openai-completions',
+      apiKey: 'probe-key',
+    })
+    const messages = await ctx.llm.discoverModels('llm-pi-ai', {
+      baseURL: server.url,
+      api: 'anthropic-messages',
+      apiKey: 'probe-key',
+    })
+
+    expect(completions.map(model => model.id)).toEqual(['gpt-x', 'glm-x', 'unlisted-x'])
+    expect(messages.map(model => model.id)).toEqual(['claude-x', 'unlisted-x'])
+  })
+
   it('drops unusable rows rather than failing the whole listing', async () => {
     const server = await listingServer({
       body: JSON.stringify({
@@ -423,6 +461,18 @@ describe('draft-provider model discovery', () => {
     // Port 9 is the discard service: nothing accepts a connection there.
     await expect(ctx.llm.discoverModels('llm-pi-ai', { baseURL: 'http://127.0.0.1:9/v1' }))
       .rejects.toMatchObject({ code: 'DISCOVERY_FAILED' })
+  })
+
+  it('propagates a body read that fails for a reason of its own', async () => {
+    const ctx = await harness()
+    const broken = await listingServer({ invalidEncoding: true })
+    const failure = await ctx.llm.discoverModels('llm-pi-ai', { baseURL: broken.url })
+      .then(() => undefined, (error: unknown) => error)
+
+    // The seam relabels the two read outcomes it owns (cancellation and an
+    // oversized reply); a transport failure keeps the error it arrived as.
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as { code?: string }).code).toBeUndefined()
   })
 
   it.each(['azure-openai-responses', 'openai-codex-responses'])(

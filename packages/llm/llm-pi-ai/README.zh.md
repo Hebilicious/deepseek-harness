@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@deepseek-ai/dsh-llm-pi-ai` 通过一份配置把模型请求路由到多个 pi-ai 提供方、OpenAI 兼容网关或自托管服务器。已安装的 pi-ai 提供方会提供端点、协议和模型目录默认值；自定义路由可以直接声明这些值，无需修改代码。profile 与凭据按请求解析，因此设置变更会在下一个请求生效，无需重启。受支持的提供方可以使用已存储的 OAuth 或交互式密钥登录，并通过跨进程锁刷新凭据。本包可以在没有路由时启动，并在用户设置添加路由后将其激活。
+`@deepseek-ai/dsh-llm-pi-ai` 通过一份配置把模型请求路由到多个 pi-ai 提供方、OpenAI 兼容网关或自托管服务器。已安装的 pi-ai 提供方会提供端点、协议和模型目录默认值；自定义路由可以直接声明这些值、继承某个已安装提供方的默认值，或跟随其端点的列表；可选叠加层还能从公开目录补齐已安装目录尚未收录的模型。profile 与凭据按请求解析，因此设置变更作用于下一个请求。受支持的提供方可以使用已存储的 OAuth 或交互式密钥登录，并通过跨进程锁刷新凭据。本包可以在没有路由时启动，并在用户设置添加路由后将其激活。
 
 ## 目录
 
@@ -80,10 +80,14 @@ kind: "package-reference"
 |---|---|---|
 | `apiKeyEnv` | 无 | 按请求解析的凭据引用；省略时交由 pi-ai 环境发现 |
 | `displayName` | 提供方名 | 选择器界面显示的标签 |
+| `catalog` | 不设置 | 本路由以自己的键继承其端点、协议与目录的已安装提供方 |
 | `api` | 目录协议 | 协议格式；仅目录不提供的路由需要 |
 | `baseURL` | 目录端点 | 路由上所有模型的端点 |
 | `models` | 已安装目录 | 整体替换路由目录；每个条目从已安装模型取默认值 |
 | `modelOverrides` | 无 | 重塑个别已安装目录模型，而不替换其余模型 |
+| `followModelListing` | `false` | 提供路由端点列出的模型 |
+| `modelsTimeoutMs` | `5,000` | 单次列表请求以及首次访问等待的期限 |
+| `modelsMaxAgeMs` | `600,000` | 列表超过此时长后，下一次访问会在后台刷新它；`0` 表示每次访问都刷新 |
 | `compat` | 目录检测 | 无法识别端点的协议兼容开关 |
 | `defaultContextWindow` | `1,000,000` | 未描述模型的容量回退 |
 | `defaultMaxTokens` | `128,000` | 未描述模型的输出上限回退 |
@@ -133,6 +137,56 @@ pi-ai 提供登录的提供方可以通过 harness 授权 seam 登录：流程�
 
 profile 的 `models` 列表会替换而非扩展路由的已安装目录；每个条目从同 id 已安装模型取未设置字段的默认值，因此把路由收窄到两个模型、修正一个容量或添加比已安装目录更新的模型都是一行编辑。`modelOverrides` 无需该代价即可重塑个别已安装目录模型——修正一个模型，保留其余三十七个——当它与 `models` 列表并存、位于手工声明路由上、或点名目录未描述的模型时会被拒绝，因为静默不变的模型会成为别人日后寻找的拼写错误。
 
+### 从模型目录扩展目录
+
+路由只提供已安装 pi-ai 目录为它记录的模型，因此提供方在该 pi-ai 构建之后发布的模型，要等更新的构建才能请求。`catalogOverlay` 用一份公开模型目录补上这段差距，无需为每个模型写一条路由 profile：
+
+```yaml
+- name: '@deepseek-ai/dsh-llm-pi-ai'
+  config:
+    catalogOverlay: true            # published models.dev directory, refetched every 12 hours
+    # catalogOverlay: false         # off, which is also the state without the key
+    # catalogOverlay:
+    #   url: https://models.dev/api.json
+    #   refreshHours: 6             # 0 fetches once per start
+```
+
+叠加层把目录中已安装目录未描述的条目加到 pi-ai 自带的提供方路由上。协议取自目录的 npm 包约定；提供方只提供一种协议时回退到该协议；对发布该约定的 OpenCode 网关，则采用「不带包的条目即 Chat Completions」的约定。端点、协议兼容开关、推理等级映射与标头取自同一提供方与协议的已安装模型；模型自身的事实（名称、模态、上限、成本、推理）取自目录。已安装目录已描述的 id 保留其已安装条目；提供方与协议没有对应已安装模型的条目会被跳过而不是猜测，非工具能力或标记为废弃的条目同样如此；每次刷新都会报告这些计数。`models` 与 `modelOverrides` 对叠加层模型的处理与已安装模型完全一致。
+
+快照缓存在 `$DSH_HOME/cache/llm-pi-ai/models-dev.json`，并在下次启动时先于任何抓取重新发布，因此目录不可达时启动仍会提供上次抓取的快照；刷新失败只报告一次并继续使用该快照。不按任何计划抓取：启动时仅在快照缺失或早于 `refreshHours` 时读取目录；模型选择器搜索框旁的刷新按钮会按需让 Host 再次抓取，因此本进程启动后发布的模型无需重启即可选择。分节本身发生变化时会重新开始同一个读取流程。缓存记录其来源目录，因此把 `url` 指向别处会抓取新目录，而不是继续提供上一个目录的模型。关闭或移除该分节会停止刷新并丢弃叠加层，让每条路由回到已安装目录。
+
+### 继承另一提供方的目录
+
+pi-ai 已内置服务的第二个账户——例如另一份 OpenCode Go 订阅——是一个使用自己键的路由，并在 `catalog` 中点名该已安装提供方：
+
+```yaml
+providers:
+  opencode-go-2:
+    catalog: opencode-go
+    displayName: OpenCode Go (second)
+    apiKeyEnv: OPENCODE_GO_2_API_KEY
+```
+
+此后该路由按 `opencode-go` 的方式解析端点、协议与模型，包括 `catalogOverlay` 为 `opencode-go` 添加的模型，并随该目录的变化而变化。`displayName`、`apiKeyEnv`、`headers`、`baseURL`、`models`、`modelOverrides` 及其他所有字段保持原有含义，只是改为相对继承来的目录。该路由只通过自己的 `apiKeyEnv` 或 `headers` 认证，从不使用被继承提供方的环境变量或登录，因此不会向另一个账户计费。`catalog` 设在已安装目录已内置的路由键上、点名路由自身或点名已安装目录未内置的提供方时都会被拒绝。
+
+### 跟随端点的模型列表
+
+`followModelListing: true` 让路由提供其端点在协议列表路径上列出的模型——OpenAI 协议为 `GET {baseURL}/models`，Anthropic Messages 为 `GET /v1/models`——读取时使用与其请求相同的认证和 `headers`：
+
+```yaml
+providers:
+  commandcode-goat:
+    apiKeyEnv: COMMANDCODE_API_KEY
+    api: openai-completions
+    baseURL: https://api.commandcode.ai/provider/v1
+    followModelListing: true
+    modelsMaxAgeMs: 600000       # optional; default ten minutes
+```
+
+启动后的首次访问，或端点、凭据变化后的首次访问，最多等待列表 `modelsTimeoutMs`。之后的访问立即返回；列表超过 `modelsMaxAgeMs` 后，访问会在后台刷新它；模型选择器的刷新按钮会按需重新加载所有被跟随的列表。列表变化无需重启即可到达每个界面。加载失败时保留上一次成功的列表；在任何加载成功之前，路由提供未开启该开关时会提供的模型：它的 `models`，否则是它的目录。列表按端点与凭据保存在内存中，因此轮换后的密钥永远不会提供另一个账户的模型。
+
+列表决定路由提供哪些模型：按列表顺序的每个列出 id，再加上列表遗漏的每个 `models` 条目，因为它是部署写下的；列表遗漏的目录模型不再提供。每个模型的字段依次来自它的 `models` 条目、路由的目录条目（自身的或继承的）、列表报告的上下文窗口、输出上限与名称，最后是 `defaultContextWindow`、`defaultMaxTokens` 与 `defaultInput`。目录未描述的模型通过列表的协议、在列表的端点上提供。列表协议是路由的 `api`，否则是其目录模型共用的协议，否则在有目录模型使用 Chat Completions 时取 Chat Completions；列表端点是路由的 `baseURL`，否则是目录中该协议模型共用的端点。既无法解析出可列出的协议、也没有端点的路由会被拒绝；未开启该开关时设置 `modelsTimeoutMs` 与 `modelsMaxAgeMs` 同样会被拒绝。手工声明的跟随路由可以省略 `models`，在其列表点名某个模型之前不提供任何模型。若列出模型的 `supported_endpoints`（网关扩展字段，例如 CommandCode 提供的）不包含路由协议的请求路径（`/chat/completions`、`/responses` 或 `/messages`），则不提供该模型，因为网关会在该路由上拒绝它；没有该字段的模型照常提供。
+
 ### 带推理（reasoning）与协议兼容运行
 
 `reasoningEfforts` 声明模型可选择的 thinking 等级：每个键都是选择器提供的等级，其值是分派时在协议中发送的拼写，因此 `max: ultra` 可以为拥有自有词汇的网关重命名等级。声明 `off` 表示该模型支持关闭思考；其值可以留空，此时 pi-ai 发送协议自己的指令：Responses 协议为 `reasoning.effort: "none"`，Anthropic Messages 为 `thinking: {type: disabled}`，Chat Completions 不发送任何内容，除非 `compat.thinkingFormat` 选择了厂商格式。未声明 `off` 时，Responses 协议与 Anthropic Messages 不带任何推理参数；`deepseek` 与 `openrouter` 格式同样不发送，`zai`、`qwen` 与 `qwen-chat-template` 格式仍会发送各自的关闭字段，Gemini 则发送为零的思考预算，对按等级思考的模型发送最低等级。省略该字段时保留已安装目录条目的能力；`false` 声明非推理模型。对于 pi-ai 无法识别的端点，`compat` 开关重塑请求——哪个角色携带系统提示词、哪个字段限制输出、thinking 等级如何传递——可逐路由、逐模型配置。条目与已安装目录都没有尺寸的模型，会采用路由的 `defaultContextWindow` 与 `defaultMaxTokens` 回退值。
@@ -153,9 +207,11 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每�
 
 ### 失败与恢复
 
-pi-ai 不提供的路由需要 `api`、`baseURL` 与非空 `models` 列表；无法服务的 profile 会在写入处被拒绝，并点名路由与模型。失败携带稳定 code：无法使用的凭据以 `INVALID_CREDENTIAL` 失败并点名路由与引用，`apiKeyEnv` 引用解析为空的路由以 `MISSING_CREDENTIAL` 失败，未配置模型以 `UNKNOWN_MODEL` 失败，终止性提供方失败则区分 `QUOTA` 与暂时性 `RATE_LIMIT`。`GenerateOptions.stop` 以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式 UI 无法跨提供方保证它。
+pi-ai 不提供的路由需要 `api`、`baseURL` 与非空 `models` 列表，除非它继承某个 `catalog` 或跟随其模型列表；无法服务的 profile 会在写入处被拒绝，并点名路由与模型。失败携带稳定 code：无法使用的凭据以 `INVALID_CREDENTIAL` 失败并点名路由与引用，`apiKeyEnv` 引用解析为空的路由以 `MISSING_CREDENTIAL` 失败，未配置模型以 `UNKNOWN_MODEL` 失败，终止性提供方失败则区分 `QUOTA` 与暂时性 `RATE_LIMIT`。`GenerateOptions.stop` 以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式 UI 无法跨提供方保证它。
 
 Config 更新严格验证发生变化的 provider。初始加载将已存储的目录故障保留为可编辑的 provider 诊断；未更改的故障 provider 不阻止其他编辑。可用模型仍可选择，无法解析的模型在网络 I/O 前失败。修复或删除问题配置会清除其诊断。
+
+目录叠加层在写入处校验：URL 为空或刷新间隔为负的分节会被拒绝，而已经在生效的分节保持原样，因此不会阻止无关的提供方编辑。无法读取或抓取目录的刷新只报告一次并继续使用当前快照；应用快照只会损失叠加层，绝不影响已在服务的路由。
 
 只修改 `displayName`、`apiKeyEnv` 或 `baseURL` 而未解决提供方的模型配置错误时，保存仍会被拒绝。例如，OpenRouter 路由的模型 `111` 缺少 `api` 时，不能单独保存路由名称的修改：需要在同一份编辑草稿中修复或删除该模型，再保存完整的提供方配置。中间修复状态保留在草稿中，直到整条提供方配置通过校验；其他提供方可以独立保存。
 
@@ -182,6 +238,8 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的�
 
 插件可通过同步的 `llm-pi-ai/request-headers` waterfall 贡献模型不可见的传输元数据。每次推理调用提供不可变的路由元数据（`PiAiRequestHeaderContext`）和从 profile 标头复制出的独立 `Headers`；配置名称仅大小写不同时，以最后一个条目为准。端点来自已准备的模型，因此并发调用与配置变更不会交换请求头状态。监听器修改该副本、调用 `next()`，并在返回时释放对它的引用；所属插件卸载时，`ctx.on()` 会移除注册。Harness 的应用标识在所有贡献器之后写入，pi-ai 接收独立的标头记录。
 
+在 OpenCode 网关路由上（路由键为 `opencode` 或 `opencode-*`，或端点位于 `opencode.ai`），带 Session id 的调用会携带值为该 id 的 `x-opencode-session`，并替换 profile 中的同名标头；OpenCode Go 拒绝没有稳定会话级取值的推理请求，而 pi-ai 的 `sessionId` 选项在 Chat Completions 上不会发送该标头。该值在贡献器运行之前写入，因此贡献器可以看到并替换它。
+
 该事件覆盖有无 Session id 的推理调用及辅助调用，不用于模型发现。贡献器异常或无效 HTTP 标头会在推理发送前以 `REQUEST_HEADERS` 使调用失败，不发送部分准备好的请求。失败信息包含 provider 和贡献器的顶层错误消息，该消息必须排除凭据与标头值。原生标头校验可能在 `TypeError` 中回显值，因此 TypeError 详情与非 Error 抛出值改用安全的排查提示；嵌套 cause 仍附在抛出的错误上，但不会复制到公开失败信息中。贡献不会改变消息、工具 schema 或 Session 日志。直接使用 `PiAiAdapter` 的调用方可提供等效的 `prepareHeaders` 回调。
 
 ### 源码地图
@@ -195,6 +253,9 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的�
 | [`src/provider-row.ts`](src/provider-row.ts) | 提供方条目插件，以 `@deepseek-ai/dsh-llm-pi-ai/provider` 导出 |
 | [`src/config.ts`](src/config.ts) | Profile schema、解析与可服务性校验 |
 | [`src/catalog.ts`](src/catalog.ts) | 已安装目录集成与漂移门禁 |
+| [`src/catalog-overlay.ts`](src/catalog-overlay.ts) | 把目录条目映射到已安装端点事实并合并到目录之下 |
+| [`src/catalog-sync.ts`](src/catalog-sync.ts) | 快照缓存、有界抓取与刷新调度 |
+| [`src/bounded-body.ts`](src/bounded-body.ts) | 列表与目录抓取共用的有界响应体读取 |
 | [`src/provider-data.ts`](src/provider-data.ts) | 配置界面使用的认证与端点生成数据 |
 | [`src/models.ts`](src/models.ts) | 基于 pi-ai 窄入口的 model collection、静态 provider 与 reasoning level |
 | [`src/provider.ts`](src/provider.ts) | 受支持协议表与提供方构建 |
@@ -202,7 +263,8 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的�
 | [`src/stream.ts`](src/stream.ts) | 把 pi-ai 事件转换为 harness `StreamChunk` 值 |
 | [`src/replay.ts`](src/replay.ts) | 带版本的 `ReplayEnvelope` 存储与校验 |
 | [`src/prefix-binding.ts`](src/prefix-binding.ts) | 请求前缀变化后省略 Anthropic thinking |
-| [`src/discovery.ts`](src/discovery.ts) | 面向配置界面的端点询问 |
+| [`src/discovery.ts`](src/discovery.ts) | 面向配置界面与被跟随列表的端点询问 |
+| [`src/model-listing.ts`](src/model-listing.ts) | 跟随端点模型列表的路由所用、按凭据划分的列表缓存 |
 
 ### 注册与目录
 
@@ -302,6 +364,10 @@ pi-ai 事件变成 harness 的推理、文本、工具调用、用量与 finish 
 - **不重启而移动的条目只在 profile 重新组合后重新判定**——适配器在 `app-boot/config-reload` 时重新读取各提供方条目的位置。以其他方式调整运行中条目顺序的组合，在有提供方条目注册、变更或撤回之前，共享路由仍由此前选定的声明提供服务。
 - **Models 页不区分部署方的提供方条目与用户自己的提供方**——除了没有删除控件之外，两种卡片外观相同；修改由 home patch 或 overlay 添加的条目的字段，要到保存时才被配置编辑器拒绝。输入的密钥可以保存，因为它是凭据，不是条目的字段。
 - **`headers` 可以携带 redactor 永远看不到的凭据**——profile 解析会拒绝 Fetch 无法表示的名称与值，但该字典仍是纯字符串；以 `apiKeyEnv` 引用存储凭据。
+- **已安装目录不会自行刷新**——路由提供已安装 pi-ai 构建为它记录的模型，再加上 `catalogOverlay` 添加的内容，除非它设置了 `followModelListing`。
+- **列表不报告模态与推理能力**——目录未描述的列出模型采用 `defaultInput` 且不推理；需要时在 `models` 条目中声明。被跟随的列表只保存在内存中，因此每次启动都会重新加载。
+- **叠加层条目需要同提供方、同协议的已安装模型**——没有对应已安装模型的提供方与协议不会产生端点事实，因此该条目会被跳过而不是猜测；已安装目录未记录的网关怪癖则用 `modelOverrides` 修正。
+- **叠加层快照经 harness home 共享**——`$DSH_HOME/cache` 下的缓存对使用同一 home 的每个部署都是同一个文件；既无缓存又无法访问目录时启动，不提供任何叠加层。
 - **发现操作不更改已配置模型**——需显式将发现结果采纳到路由配置中。
 - **Anthropic 与 Gemini 模型发现最多读取 1,000 个模型**——请求使用 API 的最大页大小，但不会遍历 `has_more` 或 `nextPageToken`；第一页之外的条目需要手工添加。
 - **目录外模型需要明确的协议**——目录路由保留每个模型的协议，包括 `azure` 下的两种 Azure API。混合协议目录中不存在的模型需要显式设置路由级 `api`；该设置覆盖路由上的所有模型，且必须属于受支持的自定义协议。未设置时路由拒绝该模型，诊断信息指引改用自定义模型 API。Azure 部署名称应通过 `AZURE_OPENAI_DEPLOYMENT_NAME_MAP` 设置，模型 ID 保持为目录中的 ID。

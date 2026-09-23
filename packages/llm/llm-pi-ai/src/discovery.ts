@@ -27,26 +27,11 @@ import { normalizeApiKey } from '@deepseek-ai/dsh-credentials'
 import { INVALID_CREDENTIAL_CODE, LlmError } from '@deepseek-ai/dsh-llm'
 import type { LlmDiscoveredModel, LlmModelDiscoveryOperation } from '@deepseek-ai/dsh-llm'
 import { attributionHeaders } from '@deepseek-ai/dsh-llm'
+import type { Api, Model } from '@earendil-works/pi-ai'
+import { OversizedBodyError, readBounded } from './bounded-body.ts'
 import { catalogModels } from './catalog.ts'
-
-/**
- * Protocols whose model listing this module can read. OpenAI protocols use
- * bearer auth at `GET {baseURL}/models`; Anthropic Messages uses `x-api-key`
- * and `anthropic-version` at its native `GET /v1/models`; Gemini uses
- * `x-goog-api-key` at `GET {baseURL}/models`. Azure is absent
- * despite its OpenAI lineage — it authenticates with an `api-key` header and
- * requires an `api-version` query — and Codex authenticates through OAuth;
- * guessing at either would report an authentication failure as a provider
- * with no models. pi-ai's remaining protocols are absent for the same reason.
- * The route protocol table in `provider.ts` may name a protocol absent here;
- * discovery reports it as unsupported.
- */
-const LISTABLE_PROTOCOLS: ReadonlySet<string> = new Set([
-  'anthropic-messages',
-  'google-generative-ai',
-  'openai-completions',
-  'openai-responses',
-])
+import { overlayCatalog } from './catalog-overlay.ts'
+import { isListableProtocol } from './model-listing.ts'
 
 /** Stable API version required by Anthropic's model-listing endpoint. */
 const ANTHROPIC_VERSION = '2023-06-01'
@@ -94,6 +79,29 @@ interface ListingEntry {
   maxTokens?: unknown
   limit?: ListingLimit | null
   top_provider?: ListingTopProvider | null
+  /** Gateway extension (e.g. CommandCode): the request paths a model accepts, such as `/messages`. */
+  supported_endpoints?: unknown
+}
+
+/** The request path each protocol sends a model's requests to, as gateways list it in `supported_endpoints`. */
+const PROTOCOL_ENDPOINTS: Readonly<Record<string, string>> = {
+  'anthropic-messages': '/messages',
+  'openai-completions': '/chat/completions',
+  'openai-responses': '/responses',
+}
+
+/**
+ * Whether a listed model can be served over a protocol. A gateway that lists
+ * `supported_endpoints` for a model (CommandCode does) refuses that model on
+ * any other path, so a route keeps only the models whose list names its
+ * protocol's path. A model without the list, or a protocol without a known
+ * path, is kept: the listing says nothing against it.
+ */
+function servesProtocol(entry: ListingEntry | null, api: string | undefined): boolean {
+  const endpoint = api === undefined ? undefined : PROTOCOL_ENDPOINTS[api]
+  const supported = entry?.supported_endpoints
+  if (endpoint === undefined || !Array.isArray(supported)) return true
+  return supported.some(path => typeof path === 'string' && path.replace(/^\/v1(?=\/)/, '') === endpoint)
 }
 
 /** A positive integer field of a listing entry, or `undefined` when absent or unusable. */
@@ -133,49 +141,6 @@ function listingUrl(baseURL: string, api: string): string {
 }
 
 /**
- * Read a reply body, refusing one that outgrows the ceiling. A declared length
- * is checked first so an honest server is turned away without transferring
- * anything; the accumulated total is what actually enforces the bound, because
- * a server that under-declares (or streams) tells us nothing up front.
- */
-async function readBounded(response: Response, url: string): Promise<string> {
-  const oversized = (): LlmError =>
-    new LlmError(`${url} answered with more than ${MAX_RESPONSE_BYTES} bytes`, 'DISCOVERY_FAILED')
-  const declared = Number(response.headers.get('content-length') ?? Number.NaN)
-  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
-    await response.body?.cancel()
-    throw oversized()
-  }
-  /* v8 ignore next -- fetch always exposes a body stream on a 2xx Response; the null guard is defensive. */
-  if (response.body === null) return ''
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      total += value.byteLength
-      if (total > MAX_RESPONSE_BYTES) throw oversized()
-      chunks.push(value)
-    }
-  } finally {
-    /* v8 ignore next 4 -- cancel() after a completed or abandoned read settles without rejecting; unobserved best-effort cleanup. */
-    await reader.cancel().catch(() => {
-      // Cancel after a drained read, or after this function walked away from
-      // an oversized one, is cleanup; the reply is already decided either way.
-    })
-  }
-  const body = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    body.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return new TextDecoder().decode(body)
-}
-
-/**
  * Read one supported model-listing reply. The standard `data` array takes
  * precedence when both supported formats are present. An enriched `models`
  * map uses each property key as the endpoint-facing id; its nested `id` is
@@ -184,12 +149,15 @@ async function readBounded(response: Response, url: string): Promise<string> {
  * object-valued map entries are models; primitive properties are ignored
  * because they may be directory metadata rather than model records.
  *
- * Entries without a usable id are skipped rather than failing the whole
+ * Entries whose `supported_endpoints` exclude the protocol's request path are
+ * skipped too: the gateway would refuse them on this route.
+ *
+ * Entries without a usable id, and later rows repeating an id, are skipped rather than failing the whole
  * interrogation: a single malformed row should not deny the user the rest of
  * a working endpoint's catalog. Missing names fall back to the adopted id so
  * the Web form receives a complete human-readable row.
  */
-function readListing(body: unknown): LlmDiscoveredModel[] {
+function readListing(body: unknown, api?: string): LlmDiscoveredModel[] {
   const listing = body as { data?: unknown; models?: unknown } | null
   const data = listing?.data
   let listed: { readonly key?: string; readonly raw: unknown }[]
@@ -210,10 +178,14 @@ function readListing(body: unknown): LlmDiscoveredModel[] {
       .map(([key, raw]) => ({ key, raw }))
   }
   const models: LlmDiscoveredModel[] = []
+  const seen = new Set<string>()
   for (const { key, raw } of listed) {
     const entry = raw as ListingEntry | null
+    if (!servesProtocol(entry, api)) continue
     const id = label(key, entry?.id)
-    if (id === undefined) continue
+    // A repeated id keeps its first row: a route serves one model per id.
+    if (id === undefined || seen.has(id)) continue
+    seen.add(id)
     const name = label(entry?.name, entry?.display_name, entry?.displayName) ?? id
     const contextWindow = capacity(
       entry?.contextWindow,
@@ -316,6 +288,8 @@ export interface StoredModelDiscoveryProfile {
  * @param storedProfile - Host-owned headers and lazy credential resolution for
  *   the named route. It is read only on the path that reaches the network; the
  *   credential is resolved only when the draft carries none.
+ * @param overlayFor - the route's directory overlay, so a catalog route advertises
+ *   the models it actually serves rather than the installed catalog alone.
  * @returns the advertised models in endpoint order.
  * @throws LlmError when the protocol has no readable listing, the endpoint
  *   refuses or fails the request, or the reply is not a model listing.
@@ -323,11 +297,12 @@ export interface StoredModelDiscoveryProfile {
 export async function discoverModels(
   request: LlmModelDiscoveryOperation,
   storedProfile?: () => StoredModelDiscoveryProfile | undefined,
+  overlayFor?: (provider: string) => readonly Model<Api>[] | undefined,
 ): Promise<readonly LlmDiscoveredModel[]> {
   // A catalog route already has its answer, and a better one: the installed
   // entries carry context windows and output caps no listing endpoint reports.
   if (request.provider !== undefined) {
-    const installed = catalogModels(request.provider)
+    const installed = overlayCatalog(catalogModels(request.provider), overlayFor?.(request.provider))
     if (installed.size > 0) {
       return [...installed.values()].map(model => ({
         id: model.id,
@@ -352,13 +327,12 @@ export async function discoverModels(
   // when the endpoint speaks something else (an Anthropic gateway answers 401,
   // which reads as a credential problem), and hand-entry remains the way out.
   const api = request.api ?? 'openai-completions'
-  if (!LISTABLE_PROTOCOLS.has(api)) {
+  if (!isListableProtocol(api)) {
     throw new LlmError(
       `pi-ai protocol "${api}" has no model listing this build can read; enter this provider's models by hand`,
       'DISCOVERY_UNSUPPORTED',
     )
   }
-  const url = listingUrl(request.baseURL, api)
   // A key typed into the form wins: it may replace the stored key that is
   // failing. The stored profile is asked past the catalog and protocol checks,
   // and its credential resolver remains lazy so a typed key cannot fail over a
@@ -367,9 +341,43 @@ export async function discoverModels(
   const stored = storedProfile?.()
   const supplied = request.apiKey ?? await stored?.resolveApiKey()
   const apiKey = supplied === undefined ? undefined : usableProbeKey(supplied)
+  return requestEndpointListing({
+    baseURL: request.baseURL,
+    api,
+    ...apiKey === undefined ? {} : { apiKey },
+    headers: stored?.headers,
+    ...request.signal === undefined ? {} : { signal: request.signal },
+  })
+}
+
+/** One authenticated model-listing request. */
+export interface EndpointListingRequest {
+  /** Endpoint root the protocol's listing path is joined to. */
+  readonly baseURL: string
+  /** Wire protocol whose listing path and authentication apply; must satisfy {@link isListableProtocol}. */
+  readonly api: string
+  /** Usable credential; absence sends no credential header. */
+  readonly apiKey?: string
+  /** Deployment headers sent beneath the listing's own accept, version, credential, and attribution headers. */
+  readonly headers: Readonly<Record<string, string>> | undefined
+  /** Cancellation for the request and its body read. */
+  readonly signal?: AbortSignal
+}
+
+/**
+ * Read the models one endpoint lists at its protocol's listing path.
+ * @param request - endpoint, protocol, credential, headers, and cancellation.
+ * @returns the listed models in endpoint order, without duplicate ids.
+ * @throws LlmError `ABORTED` after cancellation, otherwise `DISCOVERY_FAILED`
+ *   when the endpoint is unreachable, refuses the request, or answers with
+ *   something other than a supported model listing.
+ */
+export async function requestEndpointListing(request: EndpointListingRequest): Promise<LlmDiscoveredModel[]> {
+  const { api, apiKey } = request
+  const url = listingUrl(request.baseURL, api)
   let response: Response
   try {
-    const headers = new Headers(stored?.headers === undefined ? undefined : Object.entries(stored.headers))
+    const headers = new Headers(request.headers === undefined ? undefined : Object.entries(request.headers))
     headers.set('accept', 'application/json')
     if (api === 'anthropic-messages') {
       headers.set('anthropic-version', ANTHROPIC_VERSION)
@@ -399,13 +407,18 @@ export async function discoverModels(
   }
   let text: string
   try {
-    text = await readBounded(response, url)
+    text = await readBounded(response, url, MAX_RESPONSE_BYTES)
   } catch (error: unknown) {
     // Cancellation during the body read rejects with the abort reason, which
     // may be any value; the caller gets the same coded failure it would have
-    // for a cancellation before the request went out.
+    // for a cancellation before the request went out. An oversized body is the
+    // one read refusal this seam reports itself, so it keeps the discovery code
+    // and message a surface shows; anything else stays as it arrived.
     if (request.signal?.aborted) {
       throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
+    }
+    if (error instanceof OversizedBodyError) {
+      throw new LlmError(error.message, 'DISCOVERY_FAILED', { cause: error })
     }
     throw error
   }
@@ -415,5 +428,5 @@ export async function discoverModels(
   } catch (error: unknown) {
     throw new LlmError(`${url} did not answer with JSON`, 'DISCOVERY_FAILED', { cause: error })
   }
-  return api === 'google-generative-ai' ? readGeminiListing(body) : readListing(body)
+  return api === 'google-generative-ai' ? readGeminiListing(body) : readListing(body, api)
 }

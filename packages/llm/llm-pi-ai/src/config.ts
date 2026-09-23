@@ -8,7 +8,9 @@
  * A route key is not required to name an installed pi-ai provider. When it does,
  * that provider's endpoint, protocol, display name, and model catalog are the
  * profile's defaults and the profile overrides them field by field; when it does
- * not, the profile is the whole provider declaration. Stored reads retain
+ * not, the profile is the whole provider declaration, or inherits another
+ * installed provider's defaults through `catalog`. A route may also follow its
+ * endpoint's model listing, whose last good result resolution reads. Stored reads retain
  * catalog diagnostics beside serviceable models; writes validate every changed
  * provider before persistence. Self-contained profile constraints apply to both.
  *
@@ -36,6 +38,8 @@ import {
   THINKING_LEVELS,
   THINKING_TOKEN_BUDGET_FIELDS,
 } from './catalog.ts'
+import type { CatalogModel } from './catalog-overlay.ts'
+import type { CatalogOverlaySource } from './catalog-sync.ts'
 import type {
   PiAiChatTemplateKwarg,
   PiAiCompatProfile,
@@ -45,6 +49,8 @@ import type {
   PiAiReasoningEfforts,
   RouteCatalog,
 } from './catalog.ts'
+import { DEFAULT_MODELS_MAX_AGE_MS, DEFAULT_MODELS_TIMEOUT_MS } from './model-listing.ts'
+import type { ListedModel, ModelListingSettings } from './model-listing.ts'
 import { buildProvider, supportedProtocols } from './provider.ts'
 
 /** Default maximum idle interval while an adapter stream read is outstanding. */
@@ -83,6 +89,12 @@ export const DEFAULT_CONTEXT_WINDOW = 1_000_000
 /** Output capability assumed for a model neither configuration nor the catalog sizes. */
 export const DEFAULT_MAX_TOKENS = 128_000
 
+/** The published model directory a catalog overlay reads unless a deployment names another. */
+export const DEFAULT_CATALOG_URL = 'https://models.dev/api.json'
+
+/** Hours a cached catalog snapshot stays current before the next start refetches it. */
+export const DEFAULT_CATALOG_REFRESH_HOURS = 12
+
 /**
  * Modalities assumed for a model neither configuration nor the catalog
  * declares. Text is the floor every supported protocol certainly carries, so
@@ -111,6 +123,17 @@ export interface PiAiProviderProfile {
   /** Name shown by configuration surfaces; defaults to the route key. */
   displayName?: string
   /**
+   * Installed pi-ai provider whose endpoint, protocols, and model catalog —
+   * with its catalog overlay — this route inherits under its own key, which is
+   * how a second account on a catalog provider's service is declared. Every
+   * other field keeps its meaning, now relative to the inherited catalog. The
+   * route authenticates through `apiKeyEnv` or `headers` only, never through
+   * the inherited provider's own environment. Only a route the installed
+   * catalog does not ship may set it, and it must name a provider the
+   * installed catalog ships.
+   */
+  catalog?: string
+  /**
    * Wire protocol every model on this route speaks. Omission keeps each
    * installed catalog model's own protocol, which is why a catalog route needs
    * no protocol at all; a route the catalog does not ship must name one.
@@ -133,6 +156,24 @@ export interface PiAiProviderProfile {
    * model the catalog does not describe is refused rather than skipped.
    */
   modelOverrides?: Record<string, PiAiModelOverride>
+  /**
+   * Serve the models the route's endpoint lists at its protocol's listing path
+   * (`GET {baseURL}/models`; Anthropic Messages at `/v1/models`) instead of a
+   * fixed list. Each listed model is described by its `models` entry, then the
+   * route's catalog, then the listing's own fields, then the route defaults; a
+   * `models` entry the listing omits keeps serving, and a catalog model it
+   * omits does not. Until the first listing loads, and while a load fails
+   * without an earlier success, the route serves what it would without this
+   * switch.
+   */
+  followModelListing?: boolean
+  /** Deadline of one listing request, which also bounds the first access's wait (default 5,000); requires {@link followModelListing}. */
+  modelsTimeoutMs?: number
+  /**
+   * Listing age after which the next access refreshes it in the background
+   * (default 600,000); 0 refreshes on every access. Requires {@link followModelListing}.
+   */
+  modelsMaxAgeMs?: number
   /**
    * pi-ai wire-compatibility switches defaulting every model on this route
    * whose protocol declares them; each model's own `compat` overrides per
@@ -249,12 +290,36 @@ export interface ResolvedPiAiProviderProfile
   catalogError?: string
   /** Per-model failures reported before attempting a request. */
   modelErrors: ReadonlyMap<string, string>
+  /** Where and how often a following route reads its listing; absent when it does not follow one or its catalog failed. */
+  modelListing?: ModelListingSettings
   /**
    * Per-request output caps this profile explicitly configured, by model id.
    * The seam materializes one only into a request that names no cap of its
    * own, so a catalog capability must not appear here.
    */
   configuredMaxTokens: ReadonlyMap<string, number>
+}
+
+/**
+ * Model-directory overlay of the installed catalog: the entries this section
+ * fetches are the models a route serves that the installed pi-ai catalog does
+ * not describe yet.
+ *
+ * Absence and `false` disable the overlay entirely, which keeps a deployment's
+ * routes exactly as the installed catalog describes them. `true` uses this
+ * build's published directory and snapshot age; an object overrides either.
+ * The switch is a union rather than a bare object because schemastery
+ * materializes an absent object as `{}`, which would make every deployment
+ * fetch the directory whether or not anyone asked for it.
+ *
+ * Nothing runs on a schedule: the directory is read at each start, and a
+ * selector's explicit refresh fetches it again on demand.
+ */
+export type PiAiCatalogOverlayConfig = boolean | {
+  /** Directory document URL; defaults to the published models.dev catalog. */
+  url?: string
+  /** Hours a cached snapshot stays current before the next start refetches it; 0 refetches at every start. */
+  refreshHours?: number
 }
 
 /** Plugin configuration: the provider routes this instance owns. */
@@ -265,10 +330,16 @@ export interface Config {
    * and registers them the moment a settings section supplies profiles.
    */
   providers: Volatile<Record<string, PiAiProviderProfile>>
+  /**
+   * Opt-in overlay of models the installed pi-ai catalog does not describe,
+   * read from a published model directory. Its entries extend a route the
+   * installed catalog ships and never declare an endpoint of their own.
+   */
+  catalogOverlay: Volatile<PiAiCatalogOverlayConfig | undefined>
 }
 
-/** Plain options accepted by the provider resolver. */
-export type Options = { [K in keyof Config]?: Config[K] extends Volatile<infer T> ? T : never }
+/** Plain options accepted by the provider resolver; an unset section is an absent key, never `undefined`. */
+export type Options = { [K in keyof Config]?: Config[K] extends Volatile<infer T> ? Exclude<T, undefined> : never }
 
 /**
  * Configuration of one provider row, written flat: the route key, then the fields of {@link PiAiProviderProfile}.
@@ -381,10 +452,16 @@ const modelOverride: z<PiAiModelOverride> = z.object(modelFields)
 const profile = z.object({
   apiKeyEnv: z.string().role('credential-ref'),
   displayName: z.string(),
+  catalog: z.string(),
   api: z.union(supportedProtocols()),
   baseURL: z.string(),
   models: z.array(modelProfile),
   modelOverrides: z.dict(modelOverride),
+  followModelListing: z.boolean(),
+  // No schema defaults: a timing field without the switch is refused, which
+  // a materialized default would make impossible to tell from one written.
+  modelsTimeoutMs: z.number().min(Number.MIN_VALUE).max(MAX_TIMER_DELAY_MS),
+  modelsMaxAgeMs: z.number().step(1).min(0).max(Number.MAX_SAFE_INTEGER),
   compat: compatProfile,
   defaultContextWindow: z.number().step(1).min(1).default(DEFAULT_CONTEXT_WINDOW),
   defaultMaxTokens: z.number().step(1).min(1).default(DEFAULT_MAX_TOKENS),
@@ -410,6 +487,14 @@ const profile = z.object({
 /** Runtime schema for {@link Config}. */
 export const Config = z.object({
   providers: z.dict(profile).default({}).volatile(),
+  catalogOverlay: z.union([
+    z.const(false),
+    z.const(true),
+    z.object({
+      url: z.string(),
+      refreshHours: z.number(),
+    }),
+  ]).volatile(),
 })
 
 /** Field schemas of one route's profile, which an entry of the `providers` dict and a provider row share. */
@@ -439,9 +524,34 @@ export function rowProfile(config: ProviderRowConfig): PiAiProviderProfile {
 }
 
 /**
- * Reject new or changed provider profiles that cannot be served. Unchanged
- * stored profiles may need repair after a catalog upgrade and do not block
- * edits to another provider. Removed profiles require no catalog validation.
+ * The catalog overlay a configuration section asks for, with this build's
+ * defaults materialized.
+ * @param config - the resolved section to read.
+ * @returns the source to fetch from, or `undefined` when the overlay is off.
+ * @throws Error naming the field when the section states an unusable source.
+ */
+export function catalogOverlaySource(config: Options): CatalogOverlaySource | undefined {
+  const overlay = config.catalogOverlay
+  if (overlay === undefined || overlay === false) return undefined
+  const stated = overlay === true ? {} : overlay
+  const url = stated.url ?? DEFAULT_CATALOG_URL
+  if (url.length === 0) {
+    throw new Error('llm-pi-ai: catalogOverlay.url is empty; name a catalog URL or turn the section off')
+  }
+  const refreshHours = stated.refreshHours ?? DEFAULT_CATALOG_REFRESH_HOURS
+  if (!Number.isFinite(refreshHours) || refreshHours < 0) {
+    throw new Error(
+      `llm-pi-ai: catalogOverlay.refreshHours must be a non-negative number of hours, not ${String(refreshHours)}`,
+    )
+  }
+  return { url, refreshHours }
+}
+
+/**
+ * Reject new or changed provider profiles, and a changed overlay section, that
+ * cannot be served. Unchanged stored profiles may need repair after a catalog
+ * upgrade and do not block edits to another provider. Removed profiles require
+ * no catalog validation.
  * @param config - the resolved section to check.
  * @param previous - current resolved section; omission checks every provider.
  * @throws Error naming the route and configuration entry that cannot be served.
@@ -450,6 +560,7 @@ export function assertServiceable(config: Options, previous?: Options): void {
   const changed = Object.fromEntries(Object.entries(config.providers ?? {}).filter(([provider, profile]) =>
     !deepEqualJson(profile, previous?.providers?.[provider])))
   resolveProfiles(changed)
+  if (!deepEqualJson(config.catalogOverlay, previous?.catalogOverlay)) catalogOverlaySource(config)
 }
 
 /** Reject removed pre-release profile fields and name their replacements. */
@@ -468,6 +579,34 @@ function rejectRemovedFields(provider: string, source: PiAiProviderProfile): voi
       + ' compose agent recovery with dsh-llm-retry',
     )
   }
+}
+
+/**
+ * Validate a route's listing switch and timing. Settings updates can reach it
+ * without schema validation, so every bound is judged here.
+ * @param provider - route key, for diagnostics.
+ * @param source - the route's profile.
+ * @returns the timing when the route follows its listing.
+ */
+function resolveListingTiming(provider: string, source: PiAiProviderProfile): Pick<ModelListingSettings, 'timeoutMs' | 'maxAgeMs'> | undefined {
+  if (source.followModelListing !== true) {
+    for (const field of ['modelsTimeoutMs', 'modelsMaxAgeMs'] as const) {
+      if (source[field] !== undefined) {
+        throw new Error(`llm-pi-ai: provider "${provider}" sets ${field}, which applies only with followModelListing: true`)
+      }
+    }
+    return undefined
+  }
+  const { modelsTimeoutMs = DEFAULT_MODELS_TIMEOUT_MS, modelsMaxAgeMs = DEFAULT_MODELS_MAX_AGE_MS } = source
+  if (!Number.isFinite(modelsTimeoutMs) || modelsTimeoutMs <= 0 || modelsTimeoutMs > MAX_TIMER_DELAY_MS) {
+    throw new Error(
+      `llm-pi-ai: provider "${provider}" modelsTimeoutMs must be a positive finite number no greater than ${MAX_TIMER_DELAY_MS}`,
+    )
+  }
+  if (!Number.isSafeInteger(modelsMaxAgeMs) || modelsMaxAgeMs < 0) {
+    throw new Error(`llm-pi-ai: provider "${provider}" modelsMaxAgeMs must be a non-negative safe integer`)
+  }
+  return { timeoutMs: modelsTimeoutMs, maxAgeMs: modelsMaxAgeMs }
 }
 
 /** Reject a profile header that Fetch cannot put on a provider request. */
@@ -490,11 +629,15 @@ function assertValidHeaders(provider: string, headers: Readonly<Record<string, s
  * routes. An omitted dict resolves to the empty, dormant route set.
  * @param providers - configured provider profiles keyed by route.
  * @param validation - writes require a complete catalog; stored reads retain catalog diagnostics.
+ * @param overlayFor - an installed provider's catalog overlay, when the directory supplied one.
+ * @param listingFor - a following route's last good listing, when one has loaded.
  * @returns validated profiles in configuration order.
  */
 export function resolveProfiles(
   providers: Readonly<Record<string, PiAiProviderProfile>> | undefined,
   validation: 'strict' | 'deferred' = 'strict',
+  overlayFor?: (provider: string) => readonly CatalogModel[] | undefined,
+  listingFor?: (provider: string) => readonly ListedModel[] | undefined,
 ): Map<string, ResolvedPiAiProviderProfile> {
   if (Array.isArray(providers)) {
     throw new Error('llm-pi-ai: providers is now a dict keyed by provider route, not an array of profiles')
@@ -516,6 +659,10 @@ export function resolveProfiles(
     if (source.displayName !== undefined && source.displayName.length === 0) {
       throw new Error(`llm-pi-ai: provider "${provider}" has an empty displayName`)
     }
+    if (source.catalog !== undefined && (source.catalog.length === 0 || source.catalog === provider)) {
+      throw new Error(`llm-pi-ai: provider "${provider}" catalog must name another installed provider, not "${source.catalog}"`)
+    }
+    const listingTiming = resolveListingTiming(provider, source)
     assertValidHeaders(provider, source.headers)
     const streamIdleTimeoutMs = source.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS
     if (!Number.isFinite(streamIdleTimeoutMs)
@@ -570,14 +717,21 @@ export function resolveProfiles(
     let catalog: RouteCatalog | undefined
     let piProvider: Provider | undefined
     let catalogError: string | undefined
+    // The overlay is keyed by installed provider, so an inheriting route reads the one it inherits.
+    const overlay = overlayFor?.(source.catalog ?? provider)
+    const listing = listingTiming === undefined ? undefined : listingFor?.(provider)
     try {
       catalog = resolveRouteModels({
         provider,
+        ...source.catalog === undefined ? {} : { catalog: source.catalog },
         ...source.api === undefined ? {} : { api: source.api },
         ...source.baseURL === undefined ? {} : { baseURL: source.baseURL },
         ...source.models === undefined ? {} : { models: source.models },
         ...source.modelOverrides === undefined ? {} : { modelOverrides: source.modelOverrides },
         ...source.compat === undefined ? {} : { compat: source.compat },
+        ...overlay === undefined ? {} : { overlay },
+        ...listingTiming === undefined ? {} : { followListing: true },
+        ...listing === undefined ? {} : { listing },
         defaultInput,
         defaultContextWindow: source.defaultContextWindow ?? DEFAULT_CONTEXT_WINDOW,
         defaultMaxTokens: source.defaultMaxTokens ?? DEFAULT_MAX_TOKENS,
@@ -586,6 +740,7 @@ export function resolveProfiles(
       piProvider = buildProvider({
         provider,
         displayName,
+        ...source.catalog === undefined ? {} : { catalog: source.catalog },
         ...source.api === undefined ? {} : { api: source.api },
         ...source.baseURL === undefined ? {} : { baseURL: source.baseURL },
         models: catalog.models,
@@ -613,6 +768,9 @@ export function resolveProfiles(
       ...rest.thinkingBudgets === undefined ? {} : { thinkingBudgets: { ...rest.thinkingBudgets } },
       configuredMaxTokens: catalog?.configuredMaxTokens ?? new Map(),
       modelErrors: catalog?.modelErrors ?? new Map(),
+      ...catalog?.listingEndpoint === undefined || listingTiming === undefined
+        ? {}
+        : { modelListing: { ...catalog.listingEndpoint, ...listingTiming } },
       ...piProvider === undefined ? {} : { piProvider },
       ...catalogError === undefined ? {} : { catalogError },
     })

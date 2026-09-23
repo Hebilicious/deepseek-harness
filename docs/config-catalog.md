@@ -2976,7 +2976,7 @@ export interface Config {
 
 - `inject`: `llm`
 - `refs`: `Api` (`@earendil-works/pi-ai`) · `CacheRetention` (`@earendil-works/pi-ai`) · `ChatTemplateKwargValue` (`@earendil-works/pi-ai`) · `Model` (`@earendil-works/pi-ai`) · `ModelThinkingLevel` (`@earendil-works/pi-ai`) · `OpenAICompletionsCompat` (`@earendil-works/pi-ai`) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · `ThinkingBudgets` (`@earendil-works/pi-ai`) · `Transport` (`@earendil-works/pi-ai`) · `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/llm/llm-pi-ai/src/config.ts:261`](../packages/llm/llm-pi-ai/src/config.ts)
+- `source`: [`packages/llm/llm-pi-ai/src/config.ts:326`](../packages/llm/llm-pi-ai/src/config.ts)
 
 ```ts config-catalog
 /** Plugin configuration: the provider routes this instance owns. */
@@ -2987,6 +2987,12 @@ export interface Config {
    * and registers them the moment a settings section supplies profiles.
    */
   providers: Volatile<Record<string, PiAiProviderProfile>>
+  /**
+   * Opt-in overlay of models the installed pi-ai catalog does not describe,
+   * read from a published model directory. Its entries extend a route the
+   * installed catalog ships and never declare an endpoint of their own.
+   */
+  catalogOverlay: Volatile<PiAiCatalogOverlayConfig | undefined>
 }
 
 /** Configuration for one pi-ai provider route; the `providers` dict key IS the route. */
@@ -2995,6 +3001,17 @@ export interface PiAiProviderProfile {
   apiKeyEnv?: string
   /** Name shown by configuration surfaces; defaults to the route key. */
   displayName?: string
+  /**
+   * Installed pi-ai provider whose endpoint, protocols, and model catalog —
+   * with its catalog overlay — this route inherits under its own key, which is
+   * how a second account on a catalog provider's service is declared. Every
+   * other field keeps its meaning, now relative to the inherited catalog. The
+   * route authenticates through `apiKeyEnv` or `headers` only, never through
+   * the inherited provider's own environment. Only a route the installed
+   * catalog does not ship may set it, and it must name a provider the
+   * installed catalog ships.
+   */
+  catalog?: string
   /**
    * Wire protocol every model on this route speaks. Omission keeps each
    * installed catalog model's own protocol, which is why a catalog route needs
@@ -3018,6 +3035,24 @@ export interface PiAiProviderProfile {
    * model the catalog does not describe is refused rather than skipped.
    */
   modelOverrides?: Record<string, PiAiModelOverride>
+  /**
+   * Serve the models the route's endpoint lists at its protocol's listing path
+   * (`GET {baseURL}/models`; Anthropic Messages at `/v1/models`) instead of a
+   * fixed list. Each listed model is described by its `models` entry, then the
+   * route's catalog, then the listing's own fields, then the route defaults; a
+   * `models` entry the listing omits keeps serving, and a catalog model it
+   * omits does not. Until the first listing loads, and while a load fails
+   * without an earlier success, the route serves what it would without this
+   * switch.
+   */
+  followModelListing?: boolean
+  /** Deadline of one listing request, which also bounds the first access's wait (default 5,000); requires {@link followModelListing}. */
+  modelsTimeoutMs?: number
+  /**
+   * Listing age after which the next access refreshes it in the background
+   * (default 600,000); 0 refreshes on every access. Requires {@link followModelListing}.
+   */
+  modelsMaxAgeMs?: number
   /**
    * pi-ai wire-compatibility switches defaulting every model on this route
    * whose protocol declares them; each model's own `compat` overrides per
@@ -3098,6 +3133,28 @@ export interface PiAiProviderProfile {
   requestImageMaxBytes?: number
   /** Provider-owned model-request retry policy; omission uses normal mode with five retries. */
   retryPolicy?: RetryPolicyConfig
+}
+
+/**
+ * Model-directory overlay of the installed catalog: the entries this section
+ * fetches are the models a route serves that the installed pi-ai catalog does
+ * not describe yet.
+ *
+ * Absence and `false` disable the overlay entirely, which keeps a deployment's
+ * routes exactly as the installed catalog describes them. `true` uses this
+ * build's published directory and snapshot age; an object overrides either.
+ * The switch is a union rather than a bare object because schemastery
+ * materializes an absent object as `{}`, which would make every deployment
+ * fetch the directory whether or not anyone asked for it.
+ *
+ * Nothing runs on a schedule: the directory is read at each start, and a
+ * selector's explicit refresh fetches it again on demand.
+ */
+export type PiAiCatalogOverlayConfig = boolean | {
+  /** Directory document URL; defaults to the published models.dev catalog. */
+  url?: string
+  /** Hours a cached snapshot stays current before the next start refetches it; 0 refetches at every start. */
+  refreshHours?: number
 }
 
 /** One configured model entry: an id plus the catalog fields it overrides. */
