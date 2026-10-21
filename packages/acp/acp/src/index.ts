@@ -33,6 +33,8 @@ import {
   type InitializeResponse,
   type ListSessionsRequest,
   type ListSessionsResponse,
+  type LoadSessionRequest,
+  type LoadSessionResponse,
   type NewSessionRequest,
   type NewSessionResponse,
   type PromptRequest,
@@ -45,11 +47,11 @@ import {
   type SessionNotification,
   type Stream,
 } from '@agentclientprotocol/sdk'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 // Side-effect type import: declaration-merges the approval waterfall answered below.
 import type {} from '@deepseek-ai/dsh-user-approval'
-import { supportsAcpImagePrompts } from './content.ts'
+import { assistantBlockToAcp, supportsAcpImagePrompts } from './content.ts'
 import { AcpMcpConfigError } from './mcp.ts'
 import { AcpModelConfigError } from './model-control.ts'
 import { AcpSession } from './session.ts'
@@ -175,6 +177,30 @@ export function apply(ctx: Context, config: AcpConfig): void {
     })
   })
 
+  /**
+   * The agent harness a stored session ran on. Earlier dsh-web builds recorded
+   * `agent/harness` among a log's first events, and ran some sessions on other
+   * harnesses (Claude, Codex, ...); format migration keeps that record as the
+   * ignorable `plugin:agent/harness`. A log without the record is dsh's.
+   * @param sessionId - stored session to inspect.
+   * @param signal - request cancellation.
+   * @returns the recorded harness id, or `dsh`.
+   */
+  const recordedHarness = async (sessionId: SessionId, signal: AbortSignal): Promise<string> => {
+    const handle = await persistence.open(sessionId, 'read', { signal })
+    try {
+      const { events } = await handle.read(0, 16, { signal })
+      for (const event of events as readonly { readonly type: string; readonly data: unknown }[]) {
+        if (event.type !== 'agent/harness' && event.type !== 'plugin:agent/harness') continue
+        const data = event.data as { readonly harness?: unknown } | null
+        if (typeof data?.harness === 'string') return data.harness
+      }
+      return 'dsh'
+    } finally {
+      await handle.close()
+    }
+  }
+
   const implementation = {
     async initialize(_params: InitializeRequest): Promise<InitializeResponse> {
       // Single-version agent: the spec's "same version if supported, else
@@ -186,6 +212,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
         agentCapabilities: {
           mcpCapabilities: { http: true },
           promptCapabilities: { image: imagePromptEnabled, audio: false, embeddedContext: false },
+          loadSession: true,
           sessionCapabilities: { close: {}, list: {}, resume: {} },
         },
         authMethods: [],
@@ -236,6 +263,58 @@ export function apply(ctx: Context, config: AcpConfig): void {
         await record.close('session/new activation failed')
         throw error
       }
+    },
+
+    async loadSession(params: LoadSessionRequest, signal: AbortSignal): Promise<LoadSessionResponse> {
+      // session/load is session/resume plus the history: replay what the user
+      // typed and what the agent answered before responding, so a client that
+      // opens a saved session (a T3 Code import) can show it. The history is
+      // replayed from the stored log before resuming, so a session whose model
+      // is no longer configured still shows it even though it cannot resume.
+      assertOpen()
+      validateWorkspaceParams(params)
+      const sessionId = brandString<SessionId>(params.sessionId)
+      const persisted = (await persistence.stat(sessionId, { signal }))?.header
+      if (persisted === undefined || persisted.origin === 'subagent') {
+        throw invalidParams(`session is not loadable: ${sessionId}`)
+      }
+      if (!await sameDirectory(persisted.cwd, params.cwd)) {
+        throw invalidParams(`session cwd does not match: ${params.cwd}`)
+      }
+      const harness = await recordedHarness(sessionId, signal)
+      if (harness !== 'dsh') throw invalidParams(`session belongs to agent harness "${harness}", not "dsh"`)
+      const handle = await persistence.open(sessionId, 'read', { signal })
+      let events: readonly SessionEvent[]
+      try {
+        events = (await handle.read(0, undefined, { signal })).events
+      } finally {
+        await handle.close()
+      }
+      for (const event of events) {
+        if (event.type === 'user/message') {
+          const message = event.data
+          if (message.source.kind !== 'user') continue
+          for (const block of message.content) {
+            if (block.type !== 'text' || block.text.length === 0) continue
+            await notify({
+              sessionId: params.sessionId,
+              update: { sessionUpdate: 'user_message_chunk', messageId: message.id, content: { type: 'text', text: block.text } },
+            })
+          }
+        } else if (event.type === 'assistant/message') {
+          const message = event.data.message
+          for (const block of message.content) {
+            if (block.type === 'reasoning') continue
+            const content = await assistantBlockToAcp(ctx, block)
+            if (content === undefined) continue
+            await notify({
+              sessionId: params.sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', messageId: message.id, content },
+            })
+          }
+        }
+      }
+      return implementation.resumeSession(params, signal)
     },
 
     async resumeSession(params: ResumeSessionRequest, signal: AbortSignal): Promise<ResumeSessionResponse> {
@@ -310,10 +389,17 @@ export function apply(ctx: Context, config: AcpConfig): void {
             || header.origin === 'subagent'
             || header.cwd === undefined
             || !isAbsolute(header.cwd)
+            // Interactive surfaces (dsh web, the TUI) start sessions with an
+            // agent preset; headless runs (`dsh -p` from scripts and other
+            // agents) and ACP clients' own sessions have none, and are not
+            // the user's conversations to pick up.
+            || header.agentPreset === undefined
         ) return undefined
         if (params.cwd !== undefined && params.cwd !== null && !await sameDirectory(header.cwd, params.cwd)) {
           return undefined
         }
+        // This agent cannot resume a session another harness ran, so it does not list it.
+        if (await recordedHarness(header.id, signal) !== 'dsh') return undefined
         return { sessionId: header.id, cwd: header.cwd, createdAt: header.createdAt }
       }))
       const entries = filtered
@@ -383,6 +469,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
     })
     .onRequest(methods.agent.session.new, ({ params, signal }) => implementation.newSession(params, signal))
     .onRequest(methods.agent.session.list, ({ params, signal }) => implementation.listSessions(params, signal))
+    .onRequest(methods.agent.session.load, ({ params, signal }) => implementation.loadSession(params, signal))
     .onRequest(methods.agent.session.resume, ({ params, signal }) => implementation.resumeSession(params, signal))
     .onRequest(methods.agent.session.close, ({ params }) => implementation.closeSession(params))
     .onRequest(methods.agent.session.setConfigOption, ({ params, signal }) => implementation.setSessionConfigOption(params, signal))
