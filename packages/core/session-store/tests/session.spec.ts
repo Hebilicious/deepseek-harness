@@ -270,7 +270,7 @@ describe('Session', () => {
           id: 'message',
           role: 'assistant',
           content: [{ type: 'text', text: 'different' }],
-          source: { kind: 'model', provider: 'mock', model: 'mock' },
+          source: { kind: 'model', ...{ provider: 'mock', model: 'mock' } },
         },
         stream: [{ type: 'text-chunks', time0: 1, index: 0, dt: [], texts: ['streamed'] }],
       },
@@ -319,7 +319,7 @@ describe('Session', () => {
       id: 'assistant',
       role: 'assistant',
       content: [{ type: 'text', text: 'content' }],
-      source: { kind: 'model', provider: 'mock', model: 'mock' },
+      source: { kind: 'model', ...{ provider: 'mock', model: 'mock' } },
     }
     const tool = {
       id: 'tool',
@@ -612,6 +612,16 @@ describe('Session', () => {
     session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'original' }], source: { kind: 'user' },
     }), { surfaceOp: 'append' })
+    // The result needs its call: an unmatched one is not part of derived history.
+    session.append('assistant/message', {
+      stream: [],
+      turn: 1, step: 1,
+      message: createMessage({
+        role: 'assistant',
+        content: [{ type: 'tool-call', id: brandString<ToolCallId>('c1'), name: 'read', arguments: '{}' }],
+        source: { kind: 'model', ...{ provider: 'mock', model: 'mock' } },
+      }),
+    }, { surfaceOp: 'append' })
     session.append('tool/result', {
       turn: 1, step: 1,
       message: createToolResultMessage({
@@ -626,7 +636,7 @@ describe('Session', () => {
     const messages = session.deriveMessages()
     const userBlock = messages[0]!.content[0]!
     expect(() => { if (userBlock.type === 'text') userBlock.text = 'HACKED' }).toThrow(TypeError)
-    const toolMessage = messages[1]!
+    const toolMessage = messages[2]!
     expect(() => {
       if (toolMessage.role === 'tool') (toolMessage.content as ContentBlock[]).push({ type: 'text', text: 'injected' })
     }).toThrow(TypeError)

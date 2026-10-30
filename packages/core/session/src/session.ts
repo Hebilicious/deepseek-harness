@@ -221,6 +221,8 @@ export interface Session {
    * @returns a fresh array of the shared, frozen derived history.
    */
   deriveMessages(): Message[]
+  /** Return calls left unanswered by a closed step. */
+  unanswerableToolCalls(): ReadonlySet<import('@deepseek-ai/dsh-llm').ToolCallId>
 
   /**
    * Project one event with all committed message projections applied.
