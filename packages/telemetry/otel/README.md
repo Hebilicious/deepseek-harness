@@ -1,5 +1,5 @@
 ---
-description: "Create independent OTLP reporting channels through the shared Cordis OTel service."
+description: "Create independent OTLP log and span reporting channels through the shared Cordis OTel service."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Mount one `otel` service to create ordinary-event and Session-log reporting channels. Each channel has its own exporter, resource, instrumentation scope, and queue. Mounting alone creates no transport or identity and sends nothing. Business consumers own authorization, redaction, field selection, and their channel's disposal.
+Mount one `otel` service to create ordinary-event, span, and Session-log reporting channels. Each channel has its own exporter, resource, instrumentation scope, and queue. Mounting alone creates no transport or identity and sends nothing. Business consumers own authorization, redaction, field selection, and their channel's disposal.
 
 ## Table of Contents
 

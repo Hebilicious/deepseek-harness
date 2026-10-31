@@ -1,5 +1,5 @@
 ---
-description: "通过共享 Cordis OTel 服务创建独立的 OTLP 上报通道。"
+description: "通过共享 Cordis OTel 服务创建独立的 OTLP 日志与 span 上报通道。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-挂载一个 `otel` 服务即可创建普通事件和 Session 日志上报通道。每个通道拥有独立的 exporter、resource、instrumentation scope 和队列。仅挂载不会创建传输、身份或发送数据。业务调用方负责授权、脱敏、字段选择及通道销毁。
+挂载一个 `otel` 服务即可创建普通事件、span 和 Session 日志上报通道。每个通道拥有独立的 exporter、resource、instrumentation scope 和队列。仅挂载不会创建传输、身份或发送数据。业务调用方负责授权、脱敏、字段选择及通道销毁。
 
 ## 目录
 

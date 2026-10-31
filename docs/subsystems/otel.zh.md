@@ -6,7 +6,7 @@
 
 UI 反馈通过现有 Remote API 到达 Session 反馈服务。记录反馈后，Session 适配器才获得规范日志前缀的捕获授权，完成脱敏后通过 OTel 通道上报。普通产品调用方通过产品适配器提交选定字段。共享服务没有自动身份或采集策略：快照调用只读取本地事实并启动自身的有界探测，通道之间不共享队列或请求。
 
-[产品适配器](../../packages/host/product-telemetry-otel/README.zh.md) 和 [Session 适配器](../../packages/session/session-telemetry-otel/README.zh.md) 保留各自部署配置及销毁期限。通道关闭后调用方不得复用。只挂载 OTel 服务不会分配 provider、transport 或探测。
+[智能体活动适配器](../../packages/telemetry/agent-telemetry-otel/README.zh.md) 将每个活动 Session 的提示、模型请求、工具调用、审批和轮次作为记录与 span 上报，由 OpenTelemetry exporter 环境变量配置。[产品适配器](../../packages/host/product-telemetry-otel/README.zh.md) 和 [Session 适配器](../../packages/session/session-telemetry-otel/README.zh.md) 保留各自部署配置及销毁期限。通道关闭后调用方不得复用。只挂载 OTel 服务不会分配 provider、transport 或探测。
 
 ## 执行环境快照
 
@@ -64,6 +64,14 @@ Shared transport provider. Mounting creates no queue, identity, or network conne
  * @returns the caller-owned channel; no state is shared with other channels.
  */
 createEventReporter(options: EventLogOptions): EventLogReporter
+
+/**
+ * Create an independent span channel with count-based batching.
+ * The injected consumer must drain it during its fiber disposal.
+ * @param options - transport, encoding, scope, resource, queue, and diagnostic settings selected by the consumer.
+ * @returns the caller-owned channel; its tracer is not registered globally.
+ */
+createSpanReporter(options: SpanOptions): SpanReporter
 
 /**
  * Create an independent byte-bounded Session-log channel.

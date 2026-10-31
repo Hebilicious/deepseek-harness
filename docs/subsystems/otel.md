@@ -6,7 +6,7 @@ The [OTel plugin](../../packages/telemetry/otel/README.md) registers `ctx.otel`,
 
 UI feedback reaches the Session feedback services through their existing Remote APIs. Feedback recording authorizes the Session adapter's canonical-prefix capture and redaction before it reports through an OTel channel. Ordinary product consumers submit selected fields through the product adapter. The shared service has no automatic identity or capture policy: snapshot calls read local facts and start only their own bounded probes, while channels never share queues or requests.
 
-The [product adapter](../../packages/host/product-telemetry-otel/README.md) and [Session adapter](../../packages/session/session-telemetry-otel/README.md) retain their deployment configuration and disposal deadlines. Consumers must not reuse a channel after shutdown. Mounting only the OTel service allocates no provider, transport, or probe.
+The [agent activity adapter](../../packages/telemetry/agent-telemetry-otel/README.md) reports every live Session's prompts, model requests, tool calls, approvals, and turns as records and spans, configured by the OpenTelemetry exporter environment variables. The [product adapter](../../packages/host/product-telemetry-otel/README.md) and [Session adapter](../../packages/session/session-telemetry-otel/README.md) retain their deployment configuration and disposal deadlines. Consumers must not reuse a channel after shutdown. Mounting only the OTel service allocates no provider, transport, or probe.
 
 ## Execution environment snapshots
 
@@ -64,6 +64,14 @@ Shared transport provider. Mounting creates no queue, identity, or network conne
  * @returns the caller-owned channel; no state is shared with other channels.
  */
 createEventReporter(options: EventLogOptions): EventLogReporter
+
+/**
+ * Create an independent span channel with count-based batching.
+ * The injected consumer must drain it during its fiber disposal.
+ * @param options - transport, encoding, scope, resource, queue, and diagnostic settings selected by the consumer.
+ * @returns the caller-owned channel; its tracer is not registered globally.
+ */
+createSpanReporter(options: SpanOptions): SpanReporter
 
 /**
  * Create an independent byte-bounded Session-log channel.

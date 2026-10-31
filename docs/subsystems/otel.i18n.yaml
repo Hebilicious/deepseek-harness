@@ -3,8 +3,8 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write docs/subsystems/otel.md
 /otel-reporting:
-  en: 257b2a91c4ca091d
-  zh: 45fa6e5032aa9753
+  en: b0f0c58d430d0400
+  zh: 467ea4b4bf942244
 /otel-reporting/execution-environment-snapshots:
   en: bfb6eb755d4d2a35
   zh: 616f46537ecfeacb

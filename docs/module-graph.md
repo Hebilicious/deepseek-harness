@@ -533,6 +533,7 @@ flowchart TD
     pkg_tool_agent_team["tool-agent-team"]
   end
   subgraph group_telemetry["packages/telemetry"]
+    pkg_agent_telemetry_otel["agent-telemetry-otel"]
     pkg_host_environment["host-environment"]
     pkg_otel["otel"]
   end
@@ -1264,6 +1265,12 @@ flowchart TD
   pkg_ssh --> pkg_subprocess
   pkg_ssh --> pkg_subprocess_local
   pkg_ssh --> pkg_util_values
+  pkg_agent_telemetry_otel --> pkg_launch_environment
+  pkg_agent_telemetry_otel --> pkg_llm
+  pkg_agent_telemetry_otel --> pkg_llm_retry
+  pkg_agent_telemetry_otel --> pkg_otel
+  pkg_agent_telemetry_otel --> pkg_session
+  pkg_agent_telemetry_otel --> pkg_user_approval
   pkg_llm_replay --> pkg_compaction
   pkg_llm_replay --> pkg_deepseek_llm_api_extensions
   pkg_llm_replay --> pkg_llm
@@ -2185,6 +2192,7 @@ flowchart TD
 | [`tool-bash-persistent`](../packages/shell/tool-bash-persistent) | `shell` | [`agent`](../packages/core/agent), [`output-retention`](../packages/util/output-retention), [`terminal`](../packages/terminal/terminal), [`timeout`](../packages/util/timeout), [`tools`](../packages/core/tools), [`working-directory`](../packages/session/working-directory) |
 | [`tool-pwsh-persistent`](../packages/shell/tool-pwsh-persistent) | `shell` | [`agent`](../packages/core/agent), [`output-retention`](../packages/util/output-retention), [`terminal`](../packages/terminal/terminal), [`timeout`](../packages/util/timeout), [`tools`](../packages/core/tools), [`working-directory`](../packages/session/working-directory) |
 | [`ssh`](../packages/ssh/ssh) | `ssh` | [`brand`](../packages/util/brand), [`fs`](../packages/fs/fs), [`fs-local`](../packages/fs/fs-local), [`fs-sandbox`](../packages/fs/fs-sandbox), [`sandbox`](../packages/sandbox/sandbox), [`sandbox-local`](../packages/sandbox/sandbox-local), [`sandbox-policy`](../packages/sandbox/sandbox-policy), [`session-data-persisted`](../packages/session/session-data-persisted), [`session-projection`](../packages/session/session-projection), [`subprocess`](../packages/subprocess/subprocess), [`subprocess-local`](../packages/subprocess/subprocess-local), [`util-values`](../packages/util/values) |
+| [`agent-telemetry-otel`](../packages/telemetry/agent-telemetry-otel) | `telemetry` | [`launch-environment`](../packages/util/launch-environment), [`llm`](../packages/llm/llm), [`llm-retry`](../packages/llm/llm-retry), [`otel`](../packages/telemetry/otel), [`session`](../packages/core/session), [`user-approval`](../packages/interaction/user-approval) |
 | [`llm-replay`](../packages/test-support/llm-replay) | `test-support` | [`compaction`](../packages/compaction/compaction), [`deepseek-llm-api-extensions`](../packages/llm/deepseek-llm-api-extensions), [`llm`](../packages/llm/llm), [`session`](../packages/core/session) |
 | [`tool-testkit`](../packages/test-support/tool-testkit) | `test-support` | [`llm`](../packages/llm/llm), [`tools`](../packages/core/tools) |
 | [`tool-workflow`](../packages/workflow/tool-workflow) | `workflow` | [`agent`](../packages/core/agent), [`jobs`](../packages/jobs/jobs), [`llm`](../packages/llm/llm), [`session`](../packages/core/session), [`system-prompt`](../packages/core/system-prompt), [`tools`](../packages/core/tools), [`workflow`](../packages/workflow/workflow) |
