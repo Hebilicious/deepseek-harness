@@ -17,8 +17,8 @@
 ## `@deepseek-ai/dsh-acp`
 
 - `inject`: `agents` · `llm` · `sessionPersistence` · `sessions`
-- `refs`: `Stream` (`@agentclientprotocol/sdk`)
-- `source`: [`packages/acp/acp/src/index.ts:74`](../packages/acp/acp/src/index.ts)
+- `refs`: [`ApprovalPolicy`](subsystems/approval.zh.md) · `Stream` (`@agentclientprotocol/sdk`)
+- `source`: [`packages/acp/acp/src/index.ts:78`](../packages/acp/acp/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config: the provider/model selection used for each ACP-created agent. */
@@ -29,6 +29,28 @@ export interface AcpConfig {
   model?: string
   /** Maximum summaries returned by one session/list page. */
   sessionListPageSize?: number
+  /**
+   * Permission preset applied to every session the bridge creates or resumes.
+   * ACP carries no permission mode, so a client that always means one (T3 Code's
+   * full-access threads) pins it here; sessions recorded under another preset
+   * switch on resume. Omitted: sessions keep their recorded or default preset.
+   */
+  permissionPreset?: string
+  /**
+   * Approval policy applied after {@link permissionPreset}, for a preset whose
+   * own policy the client cannot honor: `auto` asks the client about reviewer
+   * denials, which a client that allows every request turns into approvals;
+   * `never` makes those denials final. Omitted: the preset's own policy.
+   */
+  approvalPolicy?: ApprovalPolicy
+  /**
+   * Mark every permission request `_meta.requiresUser: true`: a person has to
+   * decide it, even where the client allows requests on its own. Fits a
+   * deployment that asks only for that, such as `auto` (unconfined, so every
+   * request is a reviewer denial). Requests always carry `_meta.reason` when
+   * the asker gave one.
+   */
+  requireUserForPermissions?: boolean
   /** Runtime-only transport override; production uses stdio. */
   stream?: Stream
 }
